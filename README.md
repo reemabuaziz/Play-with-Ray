@@ -1,4 +1,3 @@
-```markdown
 <h1 align="center">🎲 Play With Ray</h1>
 
 <p align="center">
@@ -37,4 +36,3 @@ Create a room, add players and names, then scan the room’s QR code to play fro
 
 ## Built With
 React, Vite, JavaScript, Node.js, Express, Socket.IO, PostgreSQL, and `qrcode.react`. Deployed on Render.
-```
