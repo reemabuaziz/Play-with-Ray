@@ -170,6 +170,13 @@ function App() {
         </div>
       </section>}
       {state.phase === "setup" && <section className="panel setup-grid">
+        <div className="mode-selector">
+          <div><p className="eyebrow">CHOOSE YOUR GAME</p><h2>اختاروا نوع اللعبة</h2><p className="muted">تقدرون تبدّلون القسم قبل بدء اللعب.</p></div>
+          <div className="mode-options">
+            <button type="button" className={`btn large ${state.mode === "guess" ? "blue" : "outline"}`} aria-pressed={state.mode === "guess"} onClick={() => emit("choose-mode", { mode: "guess" })}>Guess and Win</button>
+            <button type="button" className={`btn large ${state.mode === "imposter" ? "orange" : "outline"}`} aria-pressed={state.mode === "imposter"} onClick={() => emit("choose-mode", { mode: "imposter" })}>امبوستر</button>
+          </div>
+        </div>
         <div>
           <p className="eyebrow">{state.mode === "imposter" ? "IMPOSTER" : "GUESS AND WIN"}</p><h1>جهّزوا الأسماء!</h1>
           <p className="muted">أضف اللاعبين بالترتيب من اللابتوب، ثم امسحوا QR لإدخال الأسماء من الجوالات.</p>

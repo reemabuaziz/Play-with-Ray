@@ -220,10 +220,10 @@ io.on("connection", async socket => {
   socket.on("choose-mode", ({ mode }, cb = () => {}) => {
     activeRoomId = roomId;
     state = loadRoom(roomId);
-    if (state.phase !== "mode_select") return cb({ error: "لا يمكن تغيير نوع اللعبة الآن." });
+    if (!["mode_select", "setup"].includes(state.phase)) return cb({ error: "لا يمكن تغيير نوع اللعبة الآن." });
     if (!["guess", "imposter"].includes(mode)) return cb({ error: "اختر نوع لعبة صحيحاً." });
     state.mode = mode;
-    state.phase = "setup";
+    if (state.phase === "mode_select") state.phase = "setup";
     state.lastEvent = "mode_selected";
     broadcast();
     cb({ ok: true });
