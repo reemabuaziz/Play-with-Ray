@@ -27,11 +27,12 @@ function App() {
   const [timeLeft, setTimeLeft] = useState(25);
   const [reveal, setReveal] = useState(false);
   const [secretValue, setSecretValue] = useState("");
+  const [isImposter, setIsImposter] = useState(false);
   const [showQr, setShowQr] = useState(true);
   const mobile = new URLSearchParams(location.search).has("mobile");
 
   useEffect(() => {
-    socket.on("state", s => { setState(s); setReveal(false); });
+    socket.on("state", s => { setState(s); setReveal(false); setSecretValue(""); setIsImposter(false); });
     fetch(`${API}/api/info`).then(r => r.json()).then(setInfo).catch(() => {});
     return () => socket.off("state");
   }, []);
@@ -76,7 +77,13 @@ function App() {
     if (!current) return;
     socket.emit("reveal-current", { playerId: current.id }, result => {
       if (result?.error) setMobileMessage(result.error);
-      else { setSecretValue(result.secret); setReveal(true); }
+      else { setSecretValue(result.secret || ""); setIsImposter(Boolean(result.imposter)); setReveal(true); }
+    });
+  }
+  function submitImposterVote(targetPlayerId) {
+    socket.emit("imposter-vote", { playerId: mobilePlayer, targetPlayerId }, result => {
+      if (result?.error) setMobileMessage(result.error);
+      else setMobileMessage("تم تسجيل تصويتك!");
     });
   }
   const currentPlayer = state?.players?.[state.currentPlayerIndex];
@@ -87,7 +94,7 @@ function App() {
     return <main className="mobile-shell">
       <img className="mobile-logo" src="/logo.jpeg" alt="Play With Ray" />
       <h1>Play With Ray</h1>
-      <p className="muted">الجوال لإدخال الأسماء وكشف الاسم السري فقط</p>
+      <p className="muted">الجوال لإدخال الأسماء، كشف البطاقة، والتصويت</p>
       {!state ? <p>جاري الاتصال باللعبة...</p> : state.phase === "setup" ? <>
         <section className="panel">
           <h2>إدخال الأسماء</h2>
@@ -110,7 +117,40 @@ function App() {
         {!reveal ? <button className="btn blue" onClick={revealName}>اكشف الاسم وابدأ الوقت</button> : <div className="secret">{secretValue || "—"}</div>}
         <button className="btn orange" onClick={() => emit("skip-turn", { playerId: currentPlayer?.id })} disabled={!currentPlayer || state.skipsUsed?.[currentPlayer.id]}>تخطي دوري {state.skipsUsed?.[currentPlayer?.id] ? "(استُخدم)" : "(مرة واحدة في الجولة)"}</button>
         <p className="muted">لا تعرض الشاشة على بقية اللاعبين.</p>
-      </section> : <section className="panel"><h2>اللعبة متوقفة حالياً</h2><p>انتظر تعليمات شاشة اللابتوب.</p></section>}
+      </section> : state.mode === "imposter" && state.phase === "imposter_describe" ? <section className="panel center">
+        <h2>دور الوصف: {currentPlayer?.name}</h2>
+        <label>اختر اسمك</label>
+        <select value={mobilePlayer} onChange={e => setMobilePlayer(e.target.value)}>
+          <option value="">اختر اللاعب</option>{state.players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        {mobilePlayer === currentPlayer?.id && <>
+          {!reveal ? <button className="btn blue" onClick={revealName}>اكشف بطاقتي</button> : <>
+            <div className="secret">{isImposter ? "أنت الإمبوستر! خمن الشخص من الأوصاف." : secretValue}</div>
+            <button className="btn green" onClick={() => emit("imposter-description-done", { playerId: mobilePlayer })}>انتهيت من الوصف</button>
+          </>}
+        </>}
+        <p className="muted">كل لاعب يصف الشخص مرة واحدة فقط. لا تكشفوا البطاقة لأحد.</p>
+        {mobileMessage && <p className="notice">{mobileMessage}</p>}
+      </section> : state.mode === "imposter" && state.phase === "imposter_vote" ? <section className="panel center">
+        <h2>صوّتوا: من الإمبوستر؟</h2>
+        <label>اختر اسمك</label>
+        <select value={mobilePlayer} onChange={e => setMobilePlayer(e.target.value)}>
+          <option value="">اختر اللاعب</option>{state.players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        {mobilePlayer && state.votes?.[mobilePlayer] ? <p className="notice">تم تسجيل تصويتك. انتظر بقية اللاعبين.</p> : <div className="winner-picks">
+          {state.players.filter(p => p.id !== mobilePlayer).map(p => <button className="winner-pick" key={p.id} onClick={() => submitImposterVote(p.id)}>{p.name}</button>)}
+        </div>}
+        {mobileMessage && <p className="notice">{mobileMessage}</p>}
+      </section> : state.mode === "imposter" && ["imposter_answer", "imposter_round_result", "finished"].includes(state.phase) ? <section className="panel center">
+        <h2>{state.phase === "imposter_answer" ? "انتهى التصويت" : state.phase === "finished" ? "انتهى القيم" : "انتهى الراوند"}</h2>
+        {state.phase === "imposter_answer" && state.votes?.[mobilePlayer] && <>
+          <p>صوّتِ لـ:</p>
+          <button disabled className={`winner-pick ${state.votes[mobilePlayer] === state.imposterPlayerId ? "vote-correct" : "vote-incorrect"}`}>
+            {state.players.find(p => p.id === state.votes[mobilePlayer])?.name} — {state.votes[mobilePlayer] === state.imposterPlayerId ? "صحيح +50" : "غير صحيح"}
+          </button>
+        </>}
+        <p>تابعوا شاشة اللعبة للنتيجة.</p>
+      </section> : <section className="panel"><h2>اللعبة متوقفة حالياً</h2><p>انتظر تعليمات شاشة اللعبة.</p></section>}
     </main>;
   }
 
@@ -121,10 +161,17 @@ function App() {
       <button className="btn outline" onClick={() => setShowRules(true)}>ⓘ القوانين</button>
     </header>
 
-    {!state ? <section className="panel center"><h2>جاري الاتصال بالسيرفر المحلي...</h2><p>تأكد من تشغيل السيرفر في VS Code.</p></section> : <>
+    {!state ? <section className="panel center"><h2>جاري الاتصال باللعبة...</h2><p>لحظات ونبدأ.</p></section> : <>
+      {state.phase === "mode_select" && <section className="panel center">
+        <p className="eyebrow">CHOOSE YOUR GAME</p><h1>اختاروا لعبتكم</h1>
+        <div className="winner-picks">
+          <button className="btn blue large" onClick={() => emit("choose-mode", { mode: "guess" })}>Guess and Win</button>
+          <button className="btn orange large" onClick={() => emit("choose-mode", { mode: "imposter" })}>امبوستر</button>
+        </div>
+      </section>}
       {state.phase === "setup" && <section className="panel setup-grid">
         <div>
-          <p className="eyebrow">LET'S PLAY</p><h1>جهّزوا الأسماء!</h1>
+          <p className="eyebrow">{state.mode === "imposter" ? "IMPOSTER" : "GUESS AND WIN"}</p><h1>جهّزوا الأسماء!</h1>
           <p className="muted">أضف اللاعبين بالترتيب من اللابتوب، ثم امسحوا QR لإدخال الأسماء من الجوالات.</p>
           <form className="add-player" onSubmit={addPlayer}>
             <input value={playerName} onChange={e=>setPlayerName(e.target.value)} placeholder="اسم اللاعب" />
@@ -148,7 +195,7 @@ function App() {
         </div>
       </section>}
 
-      {state.phase === "playing" && <section className="game-layout">
+      {state.phase === "playing" && state.mode === "guess" && <section className="game-layout">
         <section className="panel game-main">
           <div className="turn-label">الدور الحالي</div>
           <h1>{currentPlayer?.name}</h1>
@@ -184,17 +231,62 @@ function App() {
         <button className="btn outline" onClick={()=>emit("end-save")}>إنهاء وحفظ</button>
       </section>}
 
-      {state.phase === "finished" && <section className="panel center">
-        <div className="crown">🏆</div><h1>انتهى القيم!</h1><p>خلصت كل الأسماء العشوائية.</p>
-        <button className="btn orange large" onClick={()=>emit("new-game",{keepPlayers:true})}>لعبة جديدة</button>
-        <button className="btn outline" onClick={()=>emit("end-save")}>إنهاء وحفظ</button>
+      {state.mode === "imposter" && state.phase === "imposter_describe" && <section className="panel center">
+        <p className="eyebrow">IMPOSTER ROUND</p><h1>دور الوصف: {currentPlayer?.name}</h1>
+        <p className="muted">امسح الباركود، اختر اسمك، اكشف بطاقتك، ثم صف الشخص. لكل لاعب وصف واحد.</p>
+        <div className="game-qr"><QRCodeCanvas value={mobileUrl} size={210} includeMargin /></div>
+        <p>الأوصاف: {Object.keys(state.descriptions || {}).length} / {state.players.length}</p>
+      </section>}
+
+      {state.mode === "imposter" && state.phase === "imposter_vote" && <section className="panel center">
+        <p className="eyebrow">VOTE</p><h1>من الإمبوستر؟</h1>
+        <p>امسحوا الباركود وصوّتوا من جوالاتكم. كل لاعب يصوّت مرة واحدة، ولا يصوّت لنفسه.</p>
+        <div className="game-qr"><QRCodeCanvas value={mobileUrl} size={210} includeMargin /></div>
+        <p>التصويتات: {Object.keys(state.votes || {}).length} / {state.players.length}</p>
+      </section>}
+
+      {state.mode === "imposter" && state.phase === "imposter_answer" && <section className="panel center">
+        <p className="eyebrow">VOTE RESULTS</p><h1>الإمبوستر هو {state.players.find(p => p.id === state.imposterPlayerId)?.name}</h1>
+        <p>كل تصويت صحيح أضاف 50 نقطة.</p>
+        <div className="score-panel">{state.players.map(p => {
+          const votedFor = state.votes?.[p.id];
+          const chosen = state.players.find(candidate => candidate.id === votedFor);
+          const correct = votedFor === state.imposterPlayerId;
+          return <div className={`score-row ${correct ? "vote-correct" : "vote-incorrect"}`} key={p.id}><span>{p.name} صوّت لـ {chosen?.name || "—"}</span><strong>{correct ? "صحيح +50" : "غير صحيح"}</strong></div>;
+        })}</div>
+        <h2>هل خمّن الإمبوستر الشخص من الأوصاف؟</h2>
+        <button className="btn green large" onClick={() => emit("imposter-answer", { guessedCorrectly: true })}>جاوب صح</button>
+        <button className="btn red large" onClick={() => emit("imposter-answer", { guessedCorrectly: false })}>جاوب غلط</button>
+      </section>}
+
+      {state.mode === "imposter" && state.phase === "imposter_round_result" && <section className="panel winner-screen center">
+        {state.roundWinners.length ? <><div className="celebration" aria-hidden="true">🎉 ✨ 🎊 ✨ 🎉</div><div className="crown">🏆</div><h1>وصلتم للهدف!</h1>
+          <h2>{state.roundWinners.map(w => w.name).join(" و ")}</h2><p>الهدف الحالي: {state.roundTarget} نقطة</p>
+        </> : <><div className="crown">✨</div><h1>انتهى الراوند</h1><p>ما وصل أحد للهدف بعد. نكمل مع الاسم التالي.</p></>}
+        <div className="score-panel">{state.players.map(p => <div className="score-row" key={p.id}><span>{p.name}</span><strong>{money(state.scores[p.id])}</strong></div>)}</div>
+        <button className="btn green large" onClick={() => emit("continue-imposter")}>{state.advanceTargetOnContinue ? `كمل؟ (الهدف ${state.roundTarget + 1000})` : "كمل الراوند التالي"}</button>
+        <button className="btn outline" onClick={() => emit("end-game")}>إنهاء اللعبة</button>
+      </section>}
+
+      {state.phase === "finished" && <section className="panel winner-screen center">
+        <div className="celebration" aria-hidden="true">{Array.from({length:24}, (_, i) => <i key={i} style={{"--i":i,left:`${(i*41+7)%100}%`}} />)}</div>
+        <div className="crown">🏆</div><p className="eyebrow">GAME OVER</p><h1>{state.gameWinners?.length > 1 ? "الفائزون!" : "الفائز!"}</h1>
+        {state.gameWinners?.length ? state.gameWinners.map(w => <h2 key={w.id}>{w.name} — {money(w.score)}</h2>) : <p>انتهت الأسماء.</p>}
+        <p>انتهت الأسماء في الخزان.</p>
+        <button className="btn orange large" onClick={() => emit("replay-game")}>العبوا مرة ثانية</button>
+        <button className="btn outline" onClick={() => emit("end-game")}>إنهاء اللعبة</button>
       </section>}
     </>}
 
     <footer><a href="mailto:Reemabuaziz25@gmail.com">Reemabuaziz25@gmail.com</a><span>•</span>Created by Eng. Ray</footer>
     {toast && <div className="toast">{toast}</div>}
-    {showRules && <div className="modal-backdrop" onClick={()=>setShowRules(false)}><section className="modal" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>setShowRules(false)}>×</button><h2>قوانين اللعبة ⭕</h2><ul>
-      <li>الفوز يبدأ من 1000 نقطة.</li><li>للاعب 25 ثانية للشرح.</li><li>كلمة أو جملة واحدة فقط، مع لون واحد ومكان واحد كحد أقصى.</li><li>أول من يخمن يحصل على 100 نقطة، والشارح يحصل على 50 نقطة.</li><li>إذا لم يخمن أحد، يخسر الشارح 100 نقطة.</li><li>يمنع ذكر الاسم أو الجنسية أو صلة القرابة أو الجنس.</li><li>يمنع اختيار شخص يعرفه لاعب واحد فقط أو لا يعرفه جميع الموجودين.</li><li>الغش يخصم 100 نقطة حسب قرار مدير اللعبة.</li></ul><button className="btn blue" onClick={()=>setShowRules(false)}>إغلاق</button></section></div>}
+    {showRules && <div className="modal-backdrop" onClick={()=>setShowRules(false)}><section className="modal" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>setShowRules(false)}>×</button><h2>{state?.mode === "imposter" ? "قوانين امبوستر ⭕" : "قوانين Guess and Win ⭕"}</h2><ul>
+      {state?.mode === "imposter" ? <>
+        <li>كل لاعب يدخل من 5 إلى 20 اسماً، ويُمنع تكرار الأسماء.</li><li>يُختار اسم عشوائي وإمبوستر واحد في كل راوند.</li><li>كل لاعب يكشف بطاقته ويصف الشخص مرة واحدة، بما فيهم الإمبوستر.</li><li>بعد انتهاء الأوصاف، يصوّت كل لاعب من جواله لشخص آخر؛ التصويت الصحيح يساوي 50 نقطة.</li><li>للإمبوستر محاولة واحدة لتخمين الشخص؛ إذا عرفه يحصل على 100 نقطة.</li><li>الفوز يبدأ من 1000 نقطة، ويرتفع 1000 نقطة بعد كل فوز مع بقاء أسماء في الخزان.</li><li>إذا انتهت الأسماء قبل بلوغ الهدف، يفوز صاحب أعلى نقاط، والتعادل يعني فوز اللاعبين المتعادلين.</li>
+      </> : <>
+        <li>الفوز يبدأ من 1000 نقطة.</li><li>للاعب 25 ثانية للشرح.</li><li>كلمة أو جملة واحدة فقط، مع لون واحد ومكان واحد كحد أقصى.</li><li>أول من يخمن يحصل على 100 نقطة، والشارح يحصل على 50 نقطة.</li><li>إذا لم يخمن أحد، يخسر الشارح 100 نقطة.</li><li>يمنع ذكر الاسم أو الجنسية أو صلة القرابة أو الجنس.</li><li>يمنع اختيار شخص يعرفه لاعب واحد فقط أو لا يعرفه جميع الموجودين.</li><li>الغش يخصم 100 نقطة حسب قرار مدير اللعبة.</li>
+      </>}
+      </ul><button className="btn blue" onClick={()=>setShowRules(false)}>إغلاق</button></section></div>}
   </main>;
 }
 createRoot(document.getElementById("root")).render(<App />);

@@ -23,9 +23,11 @@ const pool = process.env.DATABASE_URL
   : null;
 
 const initial = () => ({
-  phase: "setup", players: [], names: [], usedNameIds: [], currentPlayerIndex: 0,
+  phase: "mode_select", mode: null, players: [], names: [], usedNameIds: [], currentPlayerIndex: 0,
   currentName: null, scores: {}, roundTarget: 1000, roundWinners: [], gameNumber: 1,
-  timerStartedAt: null, timerDuration: 25, skipsUsed: {}, lastEvent: null
+  timerStartedAt: null, timerDuration: 25, skipsUsed: {}, lastEvent: null,
+  imposterPlayerId: null, imposterNameId: null, revealedPlayers: {}, descriptions: {}, votes: {},
+  gameWinners: [], advanceTargetOnContinue: false
 });
 const states = new Map();
 let activeRoomId = null;
@@ -37,6 +39,8 @@ function loadRoom(roomId) {
   try {
     if (!pool && fs.existsSync(roomFile(roomId))) roomState = JSON.parse(fs.readFileSync(roomFile(roomId), "utf8"));
   } catch { roomState = initial(); }
+  if (!roomState.mode && roomState.phase !== "mode_select") roomState.mode = "guess";
+  if (!roomState.gameWinners) roomState.gameWinners = [];
   states.set(roomId, roomState);
   return roomState;
 }
@@ -75,6 +79,8 @@ function broadcast() {
 function snapshot() {
   return {
     ...state,
+    imposterPlayerId: ["imposter_answer", "imposter_round_result", "finished"].includes(state.phase) ? state.imposterPlayerId : null,
+    votes: state.phase === "imposter_vote" ? Object.fromEntries(Object.keys(state.votes || {}).map(id => [id, true])) : state.votes,
     currentName: state.currentName ? { id: state.currentName.id } : null,
     currentPlayer: state.players[state.currentPlayerIndex] || null,
     remainingNames: state.names.filter(n => !state.usedNameIds.includes(n.id)).length,
@@ -93,6 +99,7 @@ function nextTurn() {
   const unused = state.names.filter(n => !state.usedNameIds.includes(n.id));
   if (!unused.length) {
     state.phase = "finished";
+    state.gameWinners = highestScorers().map(player => ({ id: player.id, name: player.name, score: state.scores[player.id] || 0 }));
     state.lastEvent = "all_names_used";
   } else {
     state.currentName = randomItem(unused);
@@ -123,6 +130,54 @@ function award(playerId) {
   return { ok: true };
 }
 
+function unusedNames() {
+  return state.names.filter(name => !state.usedNameIds.includes(name.id));
+}
+function highestScorers() {
+  const high = Math.max(0, ...state.players.map(player => state.scores[player.id] || 0));
+  return state.players.filter(player => (state.scores[player.id] || 0) === high);
+}
+function startImposterRound() {
+  const candidates = unusedNames();
+  if (!candidates.length) {
+    state.gameWinners = highestScorers().map(player => ({ id: player.id, name: player.name, score: state.scores[player.id] || 0 }));
+    state.phase = "finished";
+    state.lastEvent = "deck_empty";
+    broadcast();
+    return;
+  }
+  const selectedName = randomItem(candidates);
+  state.imposterNameId = selectedName.id;
+  state.usedNameIds.push(selectedName.id);
+  state.imposterPlayerId = randomItem(state.players).id;
+  state.currentPlayerIndex = 0;
+  state.revealedPlayers = {};
+  state.descriptions = {};
+  state.votes = {};
+  state.roundWinners = [];
+  state.advanceTargetOnContinue = false;
+  state.timerStartedAt = null;
+  state.phase = "imposter_describe";
+  state.lastEvent = "imposter_round_started";
+  broadcast();
+}
+function resolveImposterRound(imposterGuessedCorrectly) {
+  if (imposterGuessedCorrectly) state.scores[state.imposterPlayerId] = (state.scores[state.imposterPlayerId] || 0) + 100;
+  const winners = state.players.filter(player => (state.scores[player.id] || 0) >= state.roundTarget);
+  state.roundWinners = winners.map(player => ({ playerId: player.id, name: player.name, target: state.roundTarget }));
+  const hasMoreNames = unusedNames().length > 0;
+  state.advanceTargetOnContinue = winners.length > 0;
+  state.lastEvent = "imposter_round_resolved";
+  if (!hasMoreNames) {
+    const finalWinners = winners.length ? winners : highestScorers();
+    state.gameWinners = finalWinners.map(player => ({ id: player.id, name: player.name, score: state.scores[player.id] || 0 }));
+    state.phase = "finished";
+  } else {
+    state.phase = "imposter_round_result";
+  }
+  broadcast();
+}
+
 app.get("/api/info", (_req, res) => {
   const nets = os.networkInterfaces();
   const ips = [];
@@ -147,7 +202,10 @@ io.on("connection", async socket => {
   const roomId = /^[a-zA-Z0-9-]{8,80}$/.test(requestedRoom) ? requestedRoom : crypto.randomUUID();
   if (pool && !states.has(roomId)) {
     const { rows } = await pool.query("SELECT state FROM play_with_ray_rooms WHERE room_id = $1", [roomId]);
-    states.set(roomId, rows[0]?.state || initial());
+    const loadedState = rows[0]?.state || initial();
+    if (!loadedState.mode && loadedState.phase !== "mode_select") loadedState.mode = "guess";
+    if (!loadedState.gameWinners) loadedState.gameWinners = [];
+    states.set(roomId, loadedState);
   }
   activeRoomId = roomId;
   state = loadRoom(roomId);
@@ -158,6 +216,18 @@ io.on("connection", async socket => {
   socket.join(roomId);
   socket.emit("room-ready", { roomId });
   socket.emit("state", snapshot());
+
+  socket.on("choose-mode", ({ mode }, cb = () => {}) => {
+    activeRoomId = roomId;
+    state = loadRoom(roomId);
+    if (state.phase !== "mode_select") return cb({ error: "لا يمكن تغيير نوع اللعبة الآن." });
+    if (!["guess", "imposter"].includes(mode)) return cb({ error: "اختر نوع لعبة صحيحاً." });
+    state.mode = mode;
+    state.phase = "setup";
+    state.lastEvent = "mode_selected";
+    broadcast();
+    cb({ ok: true });
+  });
 
   socket.on("register-player", ({ name }, cb = () => {}) => {
     activeRoomId = roomId;
@@ -205,6 +275,15 @@ io.on("connection", async socket => {
     if (state.players.length < 2) return cb({ error: "أضف لاعبين اثنين على الأقل." });
     if (state.players.some(p => state.names.filter(n => n.owner === p.id).length < 5)) return cb({ error: "يجب أن يضيف كل لاعب 5 أسماء على الأقل." });
     if (!state.names.length) return cb({ error: "أدخلوا الأسماء أولاً." });
+    if (state.mode === "imposter") {
+      state.players.forEach(player => { state.scores[player.id] = 0; });
+      state.usedNameIds = [];
+      state.roundTarget = 1000;
+      state.gameWinners = [];
+      startImposterRound();
+      cb({ ok: true });
+      return;
+    }
     state.usedNameIds = [];
     state.currentPlayerIndex = 0;
     state.roundTarget = 1000;
@@ -222,6 +301,14 @@ io.on("connection", async socket => {
     activeRoomId = roomId;
     state = loadRoom(roomId);
     const currentPlayer = state.players[state.currentPlayerIndex];
+    if (state.mode === "imposter") {
+      if (state.phase !== "imposter_describe" || !state.imposterNameId) return cb({ error: "لا يوجد اسم للكشف الآن." });
+      if (!currentPlayer || currentPlayer.id !== playerId) return cb({ error: "انتظر دورك للوصف." });
+      state.revealedPlayers[playerId] = true;
+      if (playerId === state.imposterPlayerId) return cb({ ok: true, imposter: true });
+      const secret = state.names.find(name => name.id === state.imposterNameId);
+      return cb({ ok: true, imposter: false, secret: secret?.value || "" });
+    }
     if (state.phase !== "playing" || !state.currentName) return cb({ error: "لا يوجد اسم حالي للكشف." });
     if (!currentPlayer || currentPlayer.id !== playerId) return cb({ error: "هذا ليس دورك حالياً." });
     if (!state.timerStartedAt) {
@@ -230,6 +317,82 @@ io.on("connection", async socket => {
       broadcast();
     }
     cb({ ok: true, secret: state.currentName.value });
+  });
+
+  socket.on("imposter-description-done", ({ playerId }, cb = () => {}) => {
+    activeRoomId = roomId;
+    state = loadRoom(roomId);
+    const currentPlayer = state.players[state.currentPlayerIndex];
+    if (state.mode !== "imposter" || state.phase !== "imposter_describe") return cb({ error: "مرحلة الوصف انتهت." });
+    if (!currentPlayer || currentPlayer.id !== playerId) return cb({ error: "انتظر دورك للوصف." });
+    if (!state.revealedPlayers[playerId]) return cb({ error: "اكشف بطاقتك أولاً ثم صف الشخص." });
+    if (state.descriptions[playerId]) return cb({ error: "وصفت مرة بالفعل في هذا الراوند." });
+    state.descriptions[playerId] = true;
+    if (Object.keys(state.descriptions).length === state.players.length) {
+      state.phase = "imposter_vote";
+      state.currentPlayerIndex = 0;
+      state.lastEvent = "imposter_voting_started";
+    } else {
+      state.currentPlayerIndex = (state.currentPlayerIndex + 1) % state.players.length;
+      state.lastEvent = "imposter_description_done";
+    }
+    broadcast();
+    cb({ ok: true });
+  });
+
+  socket.on("imposter-vote", ({ playerId, targetPlayerId }, cb = () => {}) => {
+    activeRoomId = roomId;
+    state = loadRoom(roomId);
+    if (state.mode !== "imposter" || state.phase !== "imposter_vote") return cb({ error: "التصويت غير متاح الآن." });
+    if (!state.players.some(player => player.id === playerId)) return cb({ error: "اختر اسمك أولاً." });
+    if (playerId === targetPlayerId) return cb({ error: "لا يمكنك التصويت لنفسك." });
+    if (!state.players.some(player => player.id === targetPlayerId)) return cb({ error: "اختر لاعباً صحيحاً." });
+    if (state.votes[playerId]) return cb({ error: "سجلت تصويتك بالفعل." });
+    state.votes[playerId] = targetPlayerId;
+    if (Object.keys(state.votes).length === state.players.length) {
+      for (const [voterId, votedId] of Object.entries(state.votes)) {
+        if (votedId === state.imposterPlayerId) state.scores[voterId] = (state.scores[voterId] || 0) + 50;
+      }
+      state.phase = "imposter_answer";
+      state.lastEvent = "imposter_answer_started";
+    }
+    broadcast();
+    cb({ ok: true });
+  });
+
+  socket.on("imposter-answer", ({ guessedCorrectly }, cb = () => {}) => {
+    activeRoomId = roomId;
+    state = loadRoom(roomId);
+    if (state.mode !== "imposter" || state.phase !== "imposter_answer") return cb({ error: "إجابة الإمبوستر غير متاحة الآن." });
+    resolveImposterRound(Boolean(guessedCorrectly));
+    cb({ ok: true });
+  });
+
+  socket.on("continue-imposter", (_payload, cb = () => {}) => {
+    activeRoomId = roomId;
+    state = loadRoom(roomId);
+    if (state.mode !== "imposter" || state.phase !== "imposter_round_result") return cb({ error: "لا توجد نهاية راوند للمتابعة." });
+    if (state.advanceTargetOnContinue) state.roundTarget += 1000;
+    startImposterRound();
+    cb({ ok: true });
+  });
+
+  socket.on("replay-game", (_payload, cb = () => {}) => {
+    activeRoomId = roomId;
+    state = loadRoom(roomId);
+    const players = [...state.players];
+    const gameNumber = (Number(state.gameNumber) || 1) + 1;
+    state = { ...initial(), players, gameNumber };
+    players.forEach(player => { state.scores[player.id] = 0; });
+    broadcast();
+    cb({ ok: true });
+  });
+
+  socket.on("end-game", (_payload, cb = () => {}) => {
+    activeRoomId = roomId;
+    state = initial();
+    broadcast();
+    cb({ ok: true });
   });
 
   socket.on("start-timer", (_payload, cb = () => {}) => {
@@ -287,6 +450,7 @@ io.on("connection", async socket => {
     state = loadRoom(roomId);
     if (state.phase !== "round_winner") return cb({ error: "لا توجد نهاية راوند." });
     if (!state.names.some(n => !state.usedNameIds.includes(n.id))) {
+      state.gameWinners = highestScorers().map(player => ({ id: player.id, name: player.name, score: state.scores[player.id] || 0 }));
       state.phase = "finished"; state.lastEvent = "all_names_used"; broadcast(); return cb({ ok: true });
     }
     state.roundTarget += 1000;

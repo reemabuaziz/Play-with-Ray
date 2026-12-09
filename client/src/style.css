@@ -14,3 +14,4 @@ footer{margin-top:auto;text-align:center;color:#78909e;padding:15px;font-size:13
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 
 .penalty-btn{background:#fff0ed;color:#b34239;border:1px solid #f5c1ba;border-radius:9px;padding:6px 9px;font-weight:800;white-space:nowrap;cursor:pointer}.penalty-btn:hover{background:#ffe2dc}
+.winner-picks{display:flex;justify-content:center;gap:14px;flex-wrap:wrap;margin:18px auto}.winner-picks .winner-pick{width:auto;min-width:150px;justify-content:center}.vote-correct{background:#e5f7eb!important;color:#137b42!important;border:1px solid #83d49b}.vote-incorrect{background:#fff0ee!important;color:#b63737!important;border:1px solid #efaaa4}.vote-correct strong,.vote-incorrect strong{color:inherit}
