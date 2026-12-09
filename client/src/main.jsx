@@ -13,13 +13,17 @@ if (!roomId) {
   history.replaceState(null, "", `${location.pathname}?${roomParams.toString()}`);
 }
 const socket = io(API, { autoConnect: true, query: { roomId } });
+const mobilePlayerStorageKey = `play-with-ray-player:${roomId}`;
 const money = n => `${n ?? 0} نقطة`;
 
 function App() {
   const [state, setState] = useState(null);
   const [info, setInfo] = useState({ ips: [] });
   const [playerName, setPlayerName] = useState("");
-  const [mobilePlayer, setMobilePlayer] = useState("");
+  const [mobilePlayer, setMobilePlayer] = useState(() => {
+    try { return localStorage.getItem(mobilePlayerStorageKey) || ""; }
+    catch { return ""; }
+  });
   const [mobileNames, setMobileNames] = useState(Array(5).fill(""));
   const [mobileMessage, setMobileMessage] = useState("");
   const [toast, setToast] = useState("");
@@ -38,6 +42,12 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (!state || !mobilePlayer || state.players?.some(player => player.id === mobilePlayer)) return;
+    setMobilePlayer("");
+    try { localStorage.removeItem(mobilePlayerStorageKey); } catch {}
+  }, [state?.players, mobilePlayer]);
+
+  useEffect(() => {
     if (!state?.timerStartedAt || state.phase !== "playing") { setTimeLeft(25); return; }
     const tick = () => setTimeLeft(Math.max(0, 25 - Math.floor((Date.now() - state.timerStartedAt) / 1000)));
     tick();
@@ -50,6 +60,14 @@ function App() {
     const ip = info.ips?.[0] || "localhost";
     return `http://${ip}:5173/?roomId=${encodeURIComponent(roomId)}&mobile=1`;
   }, [info.ips]);
+
+  function selectMobilePlayer(playerId) {
+    setMobilePlayer(playerId);
+    try {
+      if (playerId) localStorage.setItem(mobilePlayerStorageKey, playerId);
+      else localStorage.removeItem(mobilePlayerStorageKey);
+    } catch {}
+  }
 
   function emit(event, payload = {}) {
     socket.emit(event, payload, result => {
@@ -87,6 +105,7 @@ function App() {
     });
   }
   const currentPlayer = state?.players?.[state.currentPlayerIndex];
+  const savedMobilePlayer = state?.players?.find(player => player.id === mobilePlayer);
   const currentSecret = state?.names?.find(n => n.id === state.currentName?.id);
   const totalNames = state?.names?.length || 0;
 
@@ -95,11 +114,12 @@ function App() {
       <img className="mobile-logo" src="/logo.jpeg" alt="Play With Ray" />
       <h1>Play With Ray</h1>
       <p className="muted">الجوال لإدخال الأسماء، كشف البطاقة، والتصويت</p>
+      {savedMobilePlayer && <p className="notice">هذا الجوال مسجّل باسم: {savedMobilePlayer.name}</p>}
       {!state ? <p>جاري الاتصال باللعبة...</p> : state.phase === "setup" ? <>
         <section className="panel">
           <h2>إدخال الأسماء</h2>
-          <label>اختر اسمك</label>
-          <select value={mobilePlayer} onChange={e => setMobilePlayer(e.target.value)}>
+          <label>اختر اسمك على هذا الجوال (مرة واحدة)</label>
+          <select value={mobilePlayer} onChange={e => selectMobilePlayer(e.target.value)}>
             <option value="">اختر اللاعب</option>
             {state.players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
@@ -119,25 +139,28 @@ function App() {
         <p className="muted">لا تعرض الشاشة على بقية اللاعبين.</p>
       </section> : state.mode === "imposter" && state.phase === "imposter_describe" ? <section className="panel center">
         <h2>دور الوصف: {currentPlayer?.name}</h2>
-        <label>اختر اسمك</label>
-        <select value={mobilePlayer} onChange={e => setMobilePlayer(e.target.value)}>
-          <option value="">اختر اللاعب</option>{state.players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        {mobilePlayer === currentPlayer?.id && <>
+        {!mobilePlayer ? <>
+          <label>اختر اسمك على هذا الجوال مرة واحدة</label>
+          <select value="" onChange={e => selectMobilePlayer(e.target.value)}>
+            <option value="">اختر اللاعب</option>{state.players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </> : mobilePlayer === currentPlayer?.id ? <>
           {!reveal ? <button className="btn blue" onClick={revealName}>اكشف بطاقتي</button> : <>
             <div className="secret">{isImposter ? "أنت الإمبوستر! خمن الشخص من الأوصاف." : secretValue}</div>
             <button className="btn green" onClick={() => emit("imposter-description-done", { playerId: mobilePlayer })}>انتهيت من الوصف</button>
           </>}
-        </>}
+        </> : <p className="notice">الدور الآن للاعب {currentPlayer?.name}. سيظهر الكشف على جواله تلقائياً عند دوره.</p>}
         <p className="muted">كل لاعب يصف الشخص مرة واحدة فقط. لا تكشفوا البطاقة لأحد.</p>
         {mobileMessage && <p className="notice">{mobileMessage}</p>}
       </section> : state.mode === "imposter" && state.phase === "imposter_vote" ? <section className="panel center">
         <h2>صوّتوا: من الإمبوستر؟</h2>
-        <label>اختر اسمك</label>
-        <select value={mobilePlayer} onChange={e => setMobilePlayer(e.target.value)}>
-          <option value="">اختر اللاعب</option>{state.players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        {mobilePlayer && state.votes?.[mobilePlayer] ? <p className="notice">تم تسجيل تصويتك. انتظر بقية اللاعبين.</p> : <div className="winner-picks">
+        {!mobilePlayer ? <>
+          <label>اختر اسمك على هذا الجوال مرة واحدة</label>
+          <select value="" onChange={e => selectMobilePlayer(e.target.value)}>
+            <option value="">اختر اللاعب</option>{state.players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </> : state.votes?.[mobilePlayer] ? <p className="notice">تم تسجيل تصويتك. انتظر بقية اللاعبين.</p> : <div className="winner-picks">
+          <p className="muted">تصويت اللاعب: {state.players.find(p => p.id === mobilePlayer)?.name}</p>
           {state.players.filter(p => p.id !== mobilePlayer).map(p => <button className="winner-pick" key={p.id} onClick={() => submitImposterVote(p.id)}>{p.name}</button>)}
         </div>}
         {mobileMessage && <p className="notice">{mobileMessage}</p>}
@@ -240,7 +263,7 @@ function App() {
 
       {state.mode === "imposter" && state.phase === "imposter_describe" && <section className="panel center">
         <p className="eyebrow">IMPOSTER ROUND</p><h1>دور الوصف: {currentPlayer?.name}</h1>
-        <p className="muted">امسح الباركود، اختر اسمك، اكشف بطاقتك، ثم صف الشخص. لكل لاعب وصف واحد.</p>
+        <p className="muted">اختر اسمك على جوالك مرة واحدة أثناء إدخال الأسماء. بعدها يظهر دور كل لاعب تلقائياً حسب ترتيب التسجيل.</p>
         <div className="game-qr"><QRCodeCanvas value={mobileUrl} size={210} includeMargin /></div>
         <p>الأوصاف: {Object.keys(state.descriptions || {}).length} / {state.players.length}</p>
       </section>}
