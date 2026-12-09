@@ -166,7 +166,7 @@ function App() {
         <p className="eyebrow">CHOOSE YOUR GAME</p><h1>اختاروا لعبتكم</h1>
         <div className="winner-picks">
           <button className="btn blue large" onClick={() => emit("choose-mode", { mode: "guess" })}>Guess and Win</button>
-          <button className="btn orange large" onClick={() => emit("choose-mode", { mode: "imposter" })}>امبوستر</button>
+          <button className="btn orange large" onClick={() => emit("choose-mode", { mode: "imposter" })}>Imposter</button>
         </div>
       </section>}
       {state.phase === "setup" && <section className="panel setup-grid">
@@ -174,7 +174,7 @@ function App() {
           <div><p className="eyebrow">CHOOSE YOUR GAME</p><h2>اختاروا نوع اللعبة</h2><p className="muted">تقدرون تبدّلون القسم قبل بدء اللعب.</p></div>
           <div className="mode-options">
             <button type="button" className={`btn large ${state.mode === "guess" ? "blue" : "outline"}`} aria-pressed={state.mode === "guess"} onClick={() => emit("choose-mode", { mode: "guess" })}>Guess and Win</button>
-            <button type="button" className={`btn large ${state.mode === "imposter" ? "orange" : "outline"}`} aria-pressed={state.mode === "imposter"} onClick={() => emit("choose-mode", { mode: "imposter" })}>امبوستر</button>
+            <button type="button" className={`btn large ${state.mode === "imposter" ? "orange" : "outline"}`} aria-pressed={state.mode === "imposter"} onClick={() => emit("choose-mode", { mode: "imposter" })}>Imposter</button>
           </div>
         </div>
         <div>
